@@ -107,6 +107,8 @@ export interface Card {
   /** The official solution from an attached answer key (barem), Markdown + LaTeX. */
   official_solution: string | null
   official_file_id: number | null
+  /** Hint ladder: the hints given so far, weakest first (their count feeds weak topics). */
+  hints: string[]
   created_at: string
   attempt_count?: number
   correct_count?: number
@@ -151,7 +153,113 @@ export interface WeakTopic {
   cards: number
   revealed_without_correct: number
   wrong_attempts: number
+  hints_used: number
   score: number
+}
+
+/** One entry of the mistake journal: a wrong attempt, or a whiteboard check that found an error. */
+export interface Mistake {
+  id: number
+  card_id: number
+  card_title: string
+  subject_name: string | null
+  topic: string
+  source: 'attempt' | 'board'
+  part: string | null
+  answer: string
+  reason: string
+  /** Short error-pattern tag in Romanian, e.g. "greșeală de semn"; '' = not tagged yet. */
+  pattern: string
+  created_at: string
+}
+
+export interface MistakeGroup {
+  pattern: string
+  count: number
+  explanation: string
+  advice: string
+  mistake_ids: number[]
+}
+
+/** A spaced-review flashcard (SM-2). `due_at` null = new. */
+export interface Flashcard {
+  id: number
+  card_id: number | null
+  source: 'card' | 'ai' | 'manual'
+  front: string
+  back: string
+  ease: number
+  interval_days: number
+  reps: number
+  lapses: number
+  due_at: string | null
+  last_reviewed_at: string | null
+  suspended: number
+  created_at: string
+  card_title?: string | null
+  subject_name?: string | null
+  subject_color?: string | null
+  topic?: string | null
+}
+
+export interface ReviewQueue {
+  cards: Flashcard[] // due first (oldest due first), then today's new ones
+  due: number
+  fresh: number
+  reviewedToday: number
+  total: number
+  /** Interval in days each grade would give the first card (again, hard, good, easy). */
+  preview: [number, number, number, number] | null
+}
+
+export interface Exam {
+  id: number
+  subject_id: number | null
+  subject_name: string | null
+  subject_color: string | null
+  title: string
+  exam_date: string // YYYY-MM-DD
+  notes: string
+  days_left: number
+}
+
+export interface PlanItem {
+  subject: string
+  topic: string
+  minutes: number
+  kind: 'review' | 'practice' | 'learn' | 'mock' | 'rest'
+  why: string
+}
+
+export interface StudyPlan {
+  id: number
+  made_on: string
+  days: { date: string; items: PlanItem[] }[]
+  note: string
+  created_at: string
+}
+
+/** How well a topic is known: correct work, hints, wrong attempts and how long ago it was practised. */
+export interface TopicMastery {
+  subject_id: number | null
+  subject: string | null
+  color: string | null
+  topic: string
+  cards: number
+  solved: number
+  wrong: number
+  hints: number
+  revealed: number
+  last_practiced: string | null
+  days_since: number | null
+  /** 0..1 */
+  mastery: number
+}
+
+export interface MistakeDigest {
+  week: string // ISO week, e.g. 2026-W49
+  groups: MistakeGroup[]
+  created_at: string
 }
 
 export interface Stats {
@@ -179,6 +287,60 @@ export interface AddFileInput {
   /** Raw bytes (pasted screenshot). */
   bytes?: Uint8Array
   name?: string
+  /** Where it came from (NULL = added by hand). */
+  source?: 'capture' | 'inbox' | 'batch' | 'lecture'
+  batchId?: number
+  /** Give the file its own (not running) session instead of joining the running one (batch import). */
+  ownSession?: boolean
+}
+
+export interface MockQuestion {
+  card_id: number
+  answer: string
+  verdict: Verdict | 'unanswered' | null
+  feedback: string
+  attempt_id: number | null
+}
+
+export interface MockTest {
+  id: number
+  title: string
+  config: { subjectIds: number[]; topics: string[]; count: number; minutes: number; generate: boolean }
+  questions: MockQuestion[]
+  session_id: number | null
+  status: 'running' | 'grading' | 'done'
+  started_at: string
+  finished_at: string | null
+  time_limit_sec: number
+  duration_sec: number | null
+  score: number | null
+  max_score: number | null
+  summary: string
+  cards?: Card[]
+}
+
+export interface FormulaSheet {
+  subject_id: number
+  subject: string
+  content: string
+  updated_at: string | null
+  card_ids: number[]
+  /** Cards of the subject not pulled into the sheet yet. */
+  pending: number
+}
+
+export interface InboxStatus { folder: string; watching: boolean; imported: number; skipped: number; lastImport: string | null; error: string }
+
+export interface ImportBatch {
+  id: number
+  folder: string
+  total: number
+  created_at: string
+  done: number
+  failed: number
+  duplicate: number
+  processing: number
+  files: { id: number; name: string; status: string; error: string | null; subject: string | null; session_id: number }[]
 }
 
 export interface ChatStreamEvent {
@@ -251,10 +413,16 @@ export interface Api {
   runCode(code: string, input: string, inputFile?: string): Promise<RunResult>
   runTests(code: string, tests: TestCase[], inputFile?: string): Promise<TestResult[]>
   saveUserCode(cardId: number, code: string): Promise<void>
+  /** The card's whiteboard as saved JSON, or null if it has none yet. */
+  getWhiteboard(cardId: number): Promise<string | null>
+  saveWhiteboard(cardId: number, data: string): Promise<void>
   compilerStatus(): Promise<CompilerStatus>
+  /** OS and whether the window is drawn as glass (Windows acrylic). */
+  platform(): Promise<{ os: string; glass: boolean }>
   // chat
   listChat(cardId: number): Promise<ChatMessage[]>
-  sendChat(cardId: number, text: string): Promise<void>
+  /** `board`: a PNG of the whiteboard to show the tutor along with the message. */
+  sendChat(cardId: number, text: string, board?: Uint8Array): Promise<void>
   onChatStream(cb: (e: ChatStreamEvent) => void): () => void
   // misc
   getStats(): Promise<Stats>
@@ -263,4 +431,8 @@ export interface Api {
   getSettings(): Promise<Record<string, string>>
   setSetting(key: string, value: string): Promise<void>
   fileUrl(path: string): string
+  /** Generic IPC for the feature modules (typed wrappers in renderer/src/lib/api.ts). */
+  call<T = unknown>(channel: string, ...args: unknown[]): Promise<T>
+  /** Subscribe to a main-process event; returns the unsubscribe function. */
+  on<T = unknown>(channel: string, cb: (payload: T) => void): () => void
 }

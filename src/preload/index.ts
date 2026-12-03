@@ -34,7 +34,10 @@ const api: Api & { testAi(): Promise<unknown> } = {
   runCode: call('runCode') as Api['runCode'],
   runTests: call('runTests') as Api['runTests'],
   saveUserCode: call('saveUserCode') as Api['saveUserCode'],
+  getWhiteboard: call('getWhiteboard') as Api['getWhiteboard'],
+  saveWhiteboard: call('saveWhiteboard') as Api['saveWhiteboard'],
   compilerStatus: call('compilerStatus') as Api['compilerStatus'],
+  platform: call('platform') as Api['platform'],
   listChat: call('listChat') as Api['listChat'],
   sendChat: call('sendChat') as Api['sendChat'],
   onChatStream: (cb) => {
@@ -52,7 +55,13 @@ const api: Api & { testAi(): Promise<unknown> } = {
   testAi: call('testAi'),
   getSettings: call('getSettings') as Api['getSettings'],
   setSetting: call('setSetting') as Api['setSetting'],
-  fileUrl: (p: string) => `study-file://f/?p=${encodeURIComponent(p)}`
+  fileUrl: (p: string) => `study-file://f/?p=${encodeURIComponent(p)}`,
+  call: ((channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args)) as Api['call'],
+  on: ((channel: string, cb: (payload: unknown) => void) => {
+    const h = (_e: unknown, payload: unknown): void => cb(payload)
+    ipcRenderer.on(channel, h)
+    return () => ipcRenderer.off(channel, h)
+  }) as Api['on']
 }
 
 contextBridge.exposeInMainWorld('api', api)

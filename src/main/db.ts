@@ -7,7 +7,8 @@ import type {
 
 let db: Database.Database
 
-const PALETTE = ['#4f7cff', '#e0663d', '#2fa36b', '#b25bd6', '#d4a326', '#2a9fb5', '#d1497a', '#7a8a2e', '#8a5a3c', '#5d6bd1']
+// Apple's system colours (dark appearance): blue, orange, green, purple, yellow, teal, pink, indigo, brown, red.
+const PALETTE = ['#0A84FF', '#FF9F0A', '#30D158', '#BF5AF2', '#FFD60A', '#64D2FF', '#FF375F', '#5E5CE6', '#AC8E68', '#FF453A']
 
 /**
  * Schema. Versioned with PRAGMA user_version so later releases can migrate.
@@ -162,8 +163,126 @@ const MIGRATIONS: string[] = [
   ALTER TABLE cards ADD COLUMN tests TEXT;
   ALTER TABLE cards ADD COLUMN input_file TEXT;
   ALTER TABLE cards ADD COLUMN user_code TEXT;
+  `,
+  // v7: subjects on the old palette move to the matching Apple system colour (purely cosmetic).
+  `
+  UPDATE subjects SET color = CASE lower(color)
+    WHEN '#4f7cff' THEN '#0A84FF' WHEN '#e0663d' THEN '#FF9F0A' WHEN '#2fa36b' THEN '#30D158' WHEN '#b25bd6' THEN '#BF5AF2'
+    WHEN '#d4a326' THEN '#FFD60A' WHEN '#2a9fb5' THEN '#64D2FF' WHEN '#d1497a' THEN '#FF375F' WHEN '#7a8a2e' THEN '#5E5CE6'
+    WHEN '#8a5a3c' THEN '#AC8E68' WHEN '#5d6bd1' THEN '#FF453A' ELSE color END;
+  `,
+  // v8: a handwriting whiteboard per card (JSON: strokes with pressure, plus the view).
+  `
+  CREATE TABLE whiteboards (
+    card_id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  `,
+  // v9: mistake journal (every wrong attempt or whiteboard check, with the AI's reason and a short
+  // error-pattern tag), weekly AI groupings of it, and the hint ladder's hints per card.
+  `
+  CREATE TABLE mistakes (
+    id INTEGER PRIMARY KEY,
+    card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    attempt_id INTEGER REFERENCES attempts(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,                    -- 'attempt' | 'board'
+    part TEXT,
+    answer TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL,
+    pattern TEXT NOT NULL,                   -- '' = not tagged yet
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE INDEX mistakes_card ON mistakes(card_id);
+  CREATE INDEX mistakes_created ON mistakes(created_at);
+  CREATE TABLE mistake_digests (
+    week TEXT PRIMARY KEY,                   -- ISO week, e.g. 2026-W49
+    groups TEXT NOT NULL,                    -- JSON [{pattern, count, explanation, advice, mistake_ids}]
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  ALTER TABLE cards ADD COLUMN hints TEXT NOT NULL DEFAULT '[]';
+  -- Wrong attempts made before the journal existed join it untagged (the Mistakes page tags them).
+  INSERT INTO mistakes (card_id, attempt_id, source, part, answer, reason, pattern, created_at)
+    SELECT card_id, id, 'attempt', part, answer_latex, feedback, '', created_at FROM attempts WHERE verdict != 'correct';
+  `,
+  // v10: flashcards with SM-2 spaced review (one card can have several: the basic one from the card
+  // itself, AI ones from material), the review log, and the exam planner's stored plan.
+  `
+  CREATE TABLE flashcards (
+    id INTEGER PRIMARY KEY,
+    card_id INTEGER REFERENCES cards(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,                    -- 'card' (built from the card) | 'ai' (generated Q/A) | 'manual'
+    front TEXT NOT NULL,
+    back TEXT NOT NULL,
+    ease REAL NOT NULL DEFAULT 2.5,
+    interval_days REAL NOT NULL DEFAULT 0,
+    reps INTEGER NOT NULL DEFAULT 0,
+    lapses INTEGER NOT NULL DEFAULT 0,
+    due_at TEXT,                             -- NULL = new, not seen yet
+    last_reviewed_at TEXT,
+    suspended INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE INDEX flashcards_card ON flashcards(card_id);
+  CREATE INDEX flashcards_due ON flashcards(due_at);
+  CREATE TABLE flashcard_reviews (
+    id INTEGER PRIMARY KEY,
+    flashcard_id INTEGER NOT NULL REFERENCES flashcards(id) ON DELETE CASCADE,
+    grade INTEGER NOT NULL,                  -- 1 again, 3 hard, 4 good, 5 easy
+    interval_days REAL NOT NULL,
+    reviewed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE TABLE plans (
+    id INTEGER PRIMARY KEY,
+    made_on TEXT NOT NULL,                   -- local day the plan was made
+    days TEXT NOT NULL,                      -- JSON [{date, items: [{subject, topic, minutes, kind, why}]}]
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  `,
+  // v11: mock tests, formula sheets, the phone-photo inbox's seen files, batch imports, lecture transcripts.
+  `
+  CREATE TABLE mock_tests (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    config TEXT NOT NULL,                    -- JSON {subjectIds, topics, count, minutes}
+    questions TEXT NOT NULL,                 -- JSON [{card_id, answer, verdict, feedback, attempt_id}]
+    session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'running',  -- running | grading | done
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    time_limit_sec INTEGER NOT NULL,
+    duration_sec INTEGER,
+    score REAL,
+    max_score REAL,
+    summary TEXT NOT NULL DEFAULT ''
+  );
+  CREATE TABLE formula_sheets (
+    subject_id INTEGER PRIMARY KEY REFERENCES subjects(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,                   -- Markdown + LaTeX, editable
+    card_ids TEXT NOT NULL DEFAULT '[]',     -- cards already pulled in
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE TABLE inbox_seen (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime REAL NOT NULL,
+    imported INTEGER NOT NULL DEFAULT 0,     -- 0 = was already there when the folder was set (skipped)
+    seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE TABLE import_batches (
+    id INTEGER PRIMARY KEY,
+    folder TEXT NOT NULL,
+    total INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  ALTER TABLE files ADD COLUMN batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL;
+  ALTER TABLE files ADD COLUMN source TEXT;  -- NULL = added by hand; 'capture' | 'inbox' | 'batch' | 'lecture'
   `
 ]
+
+/** The open connection, for the feature modules that keep their own queries. */
+export const raw = (): Database.Database => db
 
 export interface OpenResult {
   /** Result of SQLite's quick_check: 'ok' or a description of the damage. */
@@ -359,6 +478,7 @@ export function mergeCardInto(fromId: number, toId: number): void {
   db.transaction(() => {
     db.prepare('UPDATE attempts SET card_id = ? WHERE card_id = ?').run(toId, fromId)
     db.prepare('UPDATE chat_messages SET card_id = ? WHERE card_id = ?').run(toId, fromId)
+    db.prepare('UPDATE OR IGNORE whiteboards SET card_id = ? WHERE card_id = ?').run(toId, fromId)
     const from = db.prepare('SELECT answer_revealed_at, steps_revealed_at FROM cards WHERE id = ?').get(fromId) as { answer_revealed_at: string | null; steps_revealed_at: string | null }
     db.prepare(`UPDATE cards SET
       answer_revealed_at = CASE WHEN answer_revealed_at IS NULL OR ? < answer_revealed_at THEN COALESCE(?, answer_revealed_at) ELSE answer_revealed_at END,
@@ -369,6 +489,14 @@ export function mergeCardInto(fromId: number, toId: number): void {
 }
 export function listFileCards(fileId: number): Card[] {
   return (db.prepare(`${CARD_SELECT} WHERE c.file_id = ? ORDER BY c.order_index`).all(fileId) as CardRow[]).map(parseCard)
+}
+export function getWhiteboard(cardId: number): string | null {
+  const r = db.prepare('SELECT data FROM whiteboards WHERE card_id = ?').get(cardId) as { data: string } | undefined
+  return r?.data ?? null
+}
+export function saveWhiteboard(cardId: number, data: string): void {
+  db.prepare(`INSERT INTO whiteboards (card_id, data, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(card_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`).run(cardId, data, now())
 }
 export function listUnfinishedFileIds(): number[] {
   return (db.prepare("SELECT id FROM files WHERE status = 'processing' ORDER BY id").all() as { id: number }[]).map((r) => r.id)
@@ -446,12 +574,16 @@ export function insertCards(sessionId: number, fileId: number, subjectId: number
   })()
 }
 
-type CardRow = Omit<Card, 'parts' | 'tests'> & { parts: string | null; tests: string | null }
-const parseCard = (r: CardRow): Card => ({
+type CardRow = Omit<Card, 'parts' | 'tests' | 'hints'> & { parts: string | null; tests: string | null; hints: string | null }
+export const parseCard = (r: CardRow): Card => ({
   ...r,
   parts: r.parts ? (JSON.parse(r.parts) as CardPart[]) : null,
-  tests: r.tests ? (JSON.parse(r.tests) as TestCase[]) : null
+  tests: r.tests ? (JSON.parse(r.tests) as TestCase[]) : null,
+  hints: r.hints ? (JSON.parse(r.hints) as string[]) : []
 })
+export function setCardHints(id: number, hints: string[]): void {
+  db.prepare('UPDATE cards SET hints = ? WHERE id = ?').run(JSON.stringify(hints), id)
+}
 export function saveUserCode(id: number, code: string): void {
   db.prepare('UPDATE cards SET user_code = ? WHERE id = ?').run(code, id)
 }
@@ -584,16 +716,18 @@ export function getStats(): Stats {
       SELECT c.id, c.subject_id, COALESCE(NULLIF(TRIM(c.topic), ''), '(no topic)') AS topic,
         c.answer_revealed_at IS NOT NULL OR c.steps_revealed_at IS NOT NULL OR c.parts LIKE '%"revealed_at":"%' AS revealed,
         (SELECT COUNT(*) FROM attempts a WHERE a.card_id = c.id AND a.verdict = 'correct') AS correct,
-        (SELECT COUNT(*) FROM attempts a WHERE a.card_id = c.id AND a.verdict != 'correct') AS wrong
+        (SELECT COUNT(*) FROM attempts a WHERE a.card_id = c.id AND a.verdict != 'correct') AS wrong,
+        json_array_length(COALESCE(c.hints, '[]')) AS hints
       FROM cards c WHERE c.kind = 'exercise'
     )
     SELECT sub.name AS subject, p.topic, COUNT(*) AS cards,
       SUM(CASE WHEN p.revealed AND p.correct = 0 THEN 1 ELSE 0 END) AS revealed_without_correct,
-      SUM(p.wrong) AS wrong_attempts
+      SUM(p.wrong) AS wrong_attempts,
+      SUM(p.hints) AS hints_used
     FROM per_card p LEFT JOIN subjects sub ON sub.id = p.subject_id
     GROUP BY p.subject_id, p.topic
-    HAVING revealed_without_correct + wrong_attempts > 0
-    ORDER BY revealed_without_correct + wrong_attempts DESC, cards DESC
+    HAVING revealed_without_correct + wrong_attempts + hints_used > 0
+    ORDER BY revealed_without_correct + wrong_attempts + hints_used * 0.5 DESC, cards DESC
     LIMIT 15`).all() as Omit<WeakTopic, 'score'>[]
 
   const byPeriod = (m: Map<string, SubjectTime>): SubjectTime[] =>
@@ -606,6 +740,7 @@ export function getStats(): Stats {
     currentStreak,
     longestStreak,
     totalMinutes: Math.round(totalMinutes),
-    weakTopics: weakTopics.map((w) => ({ ...w, score: w.revealed_without_correct + w.wrong_attempts }))
+    // A hint counts half a mistake: needing help is a softer signal than a wrong answer.
+    weakTopics: weakTopics.map((w) => ({ ...w, score: w.revealed_without_correct + w.wrong_attempts + w.hints_used * 0.5 }))
   }
 }

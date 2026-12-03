@@ -72,7 +72,8 @@ export function Rich({ text, images = [], className, inline, copyMatrices = true
       <div className="rich-body" ref={ref} onClick={onClick} onMouseOver={onMouseOver} onMouseLeave={onMouseLeave} dangerouslySetInnerHTML={{ __html: html }} />
       {copyMatrices && <div ref={hover} className="mx-hover" />}
       {extra.map((p) => (
-        <img key={p} className="viz" src={window.api.fileUrl(p)} alt="diagram" />
+        <img key={p} className="viz" src={window.api.fileUrl(p)} alt="picture" title="Click to open full size"
+          onClick={() => window.api.openPath(p)} />
       ))}
     </div>
   )

@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Attempt, Card, CardPart } from '@shared/types'
+import type { Attempt, Card, CardPart, Flashcard } from '@shared/types'
 import { useLive } from '@/lib/hooks'
 import { Rich } from './Rich'
 import { MathField, MathTextInput } from './MathInput'
 import { FileView } from './FileViewer'
 import { CodeWorkspace } from './CodeWorkspace'
+import { Whiteboard, boardFullscreenJustExited } from './Whiteboard'
+import { Icon } from './Icon'
+import { api, openCard } from '@/lib/api'
 
 interface Props {
   cardId: number
@@ -15,12 +18,16 @@ interface Props {
 export function CardDetail({ cardId, onClose, onError }: Props) {
   const [card] = useLive(() => window.api.getCard(cardId), [cardId], null as Card | null)
   const [files] = useLive(() => (card ? window.api.listFiles(card.session_id) : Promise.resolve([])), [card?.session_id], [])
-  const [showSource, setShowSource] = useState(false)
+  // Left side of the sheet: the card itself, its source PDF, or the handwriting whiteboard.
+  const [view, setView] = useState<'card' | 'source' | 'board'>('card')
   const source = card?.file_id ? files.find((f) => f.id === card.file_id) : undefined
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !document.activeElement?.closest('math-field, textarea, input')) onClose()
+      if (e.key !== 'Escape' || document.activeElement?.closest('math-field, textarea, input')) return
+      // Esc that only leaves the whiteboard's full screen keeps the card open.
+      if (document.fullscreenElement || boardFullscreenJustExited()) return
+      onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -37,22 +44,24 @@ export function CardDetail({ cardId, onClose, onError }: Props) {
           <h3>{card.title}</h3>
           <span className="muted">{[card.subject_name, card.topic].filter(Boolean).join(' · ')}</span>
           <div className="grow" />
-          {source && (
-            <div className="seg">
-              <button className={showSource ? '' : 'on'} onClick={() => setShowSource(false)}>Card</button>
-              <button className={showSource ? 'on' : ''} onClick={() => setShowSource(true)}>Source file{card.source_page && source.mime === 'application/pdf' ? ` · p. ${card.source_page}` : ''}</button>
-            </div>
-          )}
-          <button className="btn ghost" onClick={onClose}>✕</button>
+          <div className="seg">
+            <button className={view === 'card' ? 'on' : ''} onClick={() => setView('card')}>Card</button>
+            {source && (
+              <button className={view === 'source' ? 'on' : ''} onClick={() => setView('source')}>Source file{card.source_page && source.mime === 'application/pdf' ? ` · p. ${card.source_page}` : ''}</button>
+            )}
+            <button className={view === 'board' ? 'on' : ''} onClick={() => setView('board')}>Whiteboard</button>
+          </div>
+          <button className="btn icon-btn" onClick={onClose} title="Close (Esc)"><Icon name="close" size={16} /></button>
         </div>
         <div className="modal-body">
-          <div className={`detail-left ${showSource && source ? 'with-source' : ''}`}>
-            {showSource && source ? <FileView file={source} page={card.source_page} compact /> : isEx ? <ExerciseSide card={card} onError={onError} /> : (
+          <div className={`detail-left ${(view === 'source' && source) || view === 'board' ? 'with-source' : ''}`}>
+            {view === 'board' ? <Whiteboard key={card.id} cardId={card.id} /> : view === 'source' && source ? <FileView file={source} page={card.source_page} compact /> : isEx ? <ExerciseSide card={card} onError={onError} /> : (
               <>
                 <section><div className="panel-title">Summary</div><Rich text={card.summary} /></section>
                 <section><div className="panel-title">Explanation</div><Rich text={card.explanation} /></section>
               </>
             )}
+            {view === 'card' && <CardActions card={card} onError={onError} />}
           </div>
           <div className="detail-right">
             <TutorChat card={card} onError={onError} />
@@ -137,6 +146,102 @@ function PartSection({ card, part, attempts, onError }: { card: Card; part: Card
   )
 }
 
+/** Practice more: a similar exercise (AI), and spaced review (flashcards). */
+function CardActions({ card, onError }: { card: Card; onError: (e: unknown) => void }) {
+  const [flash] = useLive(() => api.review.forCard(card.id), [card.id], [] as Flashcard[])
+  const [busy, setBusy] = useState<'' | 'similar' | 'ai'>('')
+  const [extra, setExtra] = useState('')
+  const inReview = flash.some((f) => f.source !== 'ai')
+  const run = async (what: 'similar' | 'ai'): Promise<void> => {
+    setBusy(what)
+    try {
+      if (what === 'similar') {
+        const c = await api.generateSimilar(card.id, extra)
+        setExtra('')
+        openCard(c.id)
+      } else {
+        const n = await api.review.makeAi(card.id)
+        if (!n) onError('The AI made no new flashcards for this card.')
+      }
+    } catch (e) {
+      onError(e)
+    } finally {
+      setBusy('')
+    }
+  }
+  return (
+    <section className="card-actions">
+      <div className="panel-title">Practise more</div>
+      {card.kind === 'exercise' && !card.code_lang && (
+        <div className="row">
+          <button className="btn" onClick={() => run('similar')} disabled={!!busy}>
+            {busy === 'similar' ? <><span className="spinner" /> Writing a new exercise…</> : <><Icon name="sparkles" size={14} /> Another exercise like this</>}
+          </button>
+          <input className="small-input grow-input" placeholder="optional: harder, with fractions, only part b)…" value={extra} onChange={(e) => setExtra(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') void run('similar') }} />
+        </div>
+      )}
+      <div className="row">
+        <button className="btn" disabled={inReview || !!busy} onClick={() => api.review.addCard(card.id).catch(onError)}>
+          <Icon name={inReview ? 'check' : 'plus'} size={14} /> {inReview ? 'In review' : 'Add to review'}
+        </button>
+        <button className="btn" onClick={() => run('ai')} disabled={!!busy}>
+          {busy === 'ai' ? <><span className="spinner" /> Making flashcards…</> : 'Make flashcards'}
+        </button>
+        {flash.length > 0 && <span className="muted small">{flash.length} flashcard{flash.length === 1 ? '' : 's'} · next {nextDue(flash)}</span>}
+        {card.origin === 'generated' && <span className="pill">generated practice</span>}
+      </div>
+    </section>
+  )
+}
+
+function nextDue(list: Flashcard[]): string {
+  const due = list.filter((f) => !f.suspended).map((f) => f.due_at).filter(Boolean).sort()[0]
+  if (!due) return 'new'
+  const days = Math.round((Date.parse(due) - Date.now()) / 86400000)
+  return days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`
+}
+
+const HINT_LABELS =['Hint', 'Stronger hint', 'Show me the first step', 'Push me further', 'Almost the whole way']
+
+/** Hint ladder: each press asks for a stronger hint than the last (never the answer). Count feeds weak topics. */
+function HintLadder({ card, onError }: { card: Card; onError: (e: unknown) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [part, setPart] = useState<string>('')
+  const n = card.hints.length
+  const ask = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      await api.nextHint(card.id, part || null)
+    } catch (e) {
+      onError(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="hints">
+      {n > 0 && (
+        <ol className="hint-list">
+          {card.hints.map((h, i) => <li key={i}><Rich text={h} /></li>)}
+        </ol>
+      )}
+      <div className="row">
+        <button className="btn" onClick={ask} disabled={busy}>
+          {busy ? <><span className="spinner" /> Thinking…</> : <><Icon name="hint" size={15} /> {HINT_LABELS[Math.min(n, HINT_LABELS.length - 1)]}</>}
+        </button>
+        {(card.parts?.length ?? 0) > 0 && (
+          <select className="small-input" value={part} onChange={(e) => setPart(e.target.value)} title="Which sub-part the hint is for">
+            <option value="">whole exercise</option>
+            {card.parts!.map((p) => <option key={p.label} value={p.label}>{p.label})</option>)}
+          </select>
+        )}
+        {n > 0 && <span className="muted small">{n} hint{n === 1 ? '' : 's'} used · each one gets stronger</span>}
+      </div>
+    </section>
+  )
+}
+
 function ExerciseSide({ card, onError }: { card: Card; onError: (e: unknown) => void }) {
   const [attempts] = useLive(() => window.api.listAttempts(card.id), [card.id], [] as Attempt[])
   const [splitting, setSplitting] = useState(false)
@@ -169,6 +274,8 @@ function ExerciseSide({ card, onError }: { card: Card; onError: (e: unknown) => 
         <div className="panel-title">Problem</div>
         <Rich text={parts.length ? introOf(card.problem_latex) : card.problem_latex} />
       </section>
+
+      <HintLadder card={card} onError={onError} />
 
       {splitting && <section className="muted small"><span className="spinner" /> Splitting into sub-parts a), b), c)…</section>}
 

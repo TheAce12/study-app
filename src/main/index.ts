@@ -1,11 +1,22 @@
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
 import { extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { existsSync, statSync, writeFileSync } from 'node:fs'
 import * as db from './db'
 import * as svc from './service'
 import { getAiStatus, probeAi, setAiConfig } from './ai'
 import { compilerStatus, initRunner, runCode, runTests, setCompilerPath } from './runner'
 import type { AiConfig } from './ai'
+import * as capture from './capture'
+import * as mistakes from './mistakes'
+import * as review from './review'
+import * as generate from './generate'
+import * as planner from './planner'
+import * as obsidian from './obsidian'
+import { topicMastery } from './mastery'
+import * as mock from './mock'
+import * as formulas from './formulas'
+import * as inbox from './inbox'
 
 // Files the renderer may display (uploads, tutor diagrams) are served from the app data folder only.
 protocol.registerSchemesAsPrivileged([{ scheme: 'study-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }])
@@ -38,14 +49,38 @@ function applyAiSettings(): void {
   setAiConfig({ engine: (s.engine as AiConfig['engine']) || 'auto', model: s.model ?? '', tutorModel: s.tutorModel ?? '' })
 }
 
+/**
+ * The window is real glass: Windows 11 acrylic (the desktop shows through, blurred, like macOS vibrancy),
+ * with the title bar hidden and the native caption buttons drawn over the app's own top strip.
+ * Settings > Appearance can turn the glass off (solid background), live.
+ */
+const SOLID_BG = '#101115'
+const glassOn = (): boolean => (db.getSettings().glass ?? 'on') !== 'off'
+
+function applyGlass(w: BrowserWindow, on: boolean): void {
+  if (process.platform !== 'win32') return
+  try {
+    w.setBackgroundMaterial(on ? 'acrylic' : 'none')
+    w.setBackgroundColor(on ? '#00000000' : SOLID_BG)
+  } catch {
+    /* older Windows: stays solid */
+  }
+}
+
 function createWindow(): void {
+  const glass = glassOn() && process.platform === 'win32'
+  const icon = join(__dirname, '../../build/icon.png')
   win = new BrowserWindow({
     width: 1360,
     height: 880,
     minWidth: 960,
     minHeight: 640,
     title: 'Study',
-    backgroundColor: '#0f1115',
+    backgroundColor: glass ? '#00000000' : SOLID_BG,
+    backgroundMaterial: glass ? 'acrylic' : 'none',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#00000000', symbolColor: '#F2F2F7', height: 40 },
+    ...(existsSync(icon) ? { icon } : {}),
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -63,8 +98,40 @@ function createWindow(): void {
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith('http://localhost') && !url.startsWith('file:')) e.preventDefault()
   })
-  if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
-  else win.loadFile(join(__dirname, '../renderer/index.html'))
+  loadRenderer(win, '')
+  // With the tray on, closing the window hides it: the capture hotkey and reminders keep working.
+  win.on('close', (e) => {
+    if (!quitting && closeToTray()) {
+      e.preventDefault()
+      win?.hide()
+    }
+  })
+  win.on('closed', () => { win = null })
+}
+
+let quitting = false
+const closeToTray = (): boolean => (db.getSettings().closeToTray ?? 'on') !== 'off'
+
+/** Loads the renderer; `hash` picks a route (e.g. "capture" for the screen-capture overlay). */
+function loadRenderer(w: BrowserWindow, hash: string): void {
+  if (process.env.ELECTRON_RENDERER_URL) w.loadURL(process.env.ELECTRON_RENDERER_URL + (hash ? `#${hash}` : ''))
+  else w.loadFile(join(__dirname, '../renderer/index.html'), hash ? { hash } : undefined)
+}
+
+function makeWindow(hash: string, opts: Electron.BrowserWindowConstructorOptions): BrowserWindow {
+  const w = new BrowserWindow({
+    ...opts,
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: false, contextIsolation: true, nodeIntegration: false }
+  })
+  loadRenderer(w, hash)
+  return w
+}
+
+function showMain(): void {
+  if (!win) { createWindow(); return }
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
 }
 
 type Handler = (...args: never[]) => unknown
@@ -77,12 +144,8 @@ function handle(channel: string, fn: Handler): void {
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (!win) return
-    if (win.isMinimized()) win.restore()
-    win.show()
-    win.focus()
-  })
+  app.on('second-instance', () => showMain())
+  app.on('before-quit', () => { quitting = true })
 }
 
 app.whenReady().then(async () => {
@@ -109,6 +172,7 @@ To restore: close the app, rename study.db to study-damaged.db, copy the newest 
   applyAiSettings()
   svc.initService(dataDir(), notifyChange, (e) => broadcast('chat-stream', e))
   initRunner(dataDir(), db.getSettings().gpp ?? '')
+  inbox.initInbox(notifyChange)
 
   protocol.handle('study-file', (req) => {
     const url = new URL(req.url)
@@ -141,7 +205,14 @@ To restore: close the app, rename study.db to study-damaged.db, copy the newest 
     return s
   })
   handle('startSession', (id: number) => { const s = db.startSession(id); notifyChange(); return s })
-  handle('stopSession', (id: number) => { const s = db.stopSession(id); notifyChange(); return s })
+  handle('stopSession', (id: number) => {
+    const s = db.stopSession(id)
+    notifyChange()
+    // Optional: refresh the Obsidian notes after each session (Settings; off by default).
+    const set = db.getSettings()
+    if (set.obsidianAuto === 'on' && set.obsidianVault) setTimeout(() => { try { obsidian.exportVault() } catch { /* shown on manual export */ } }, 500)
+    return s
+  })
   handle('deleteSession', (id: number) => { db.deleteSession(id); notifyChange() })
   // files
   handle('pickFiles', async () => {
@@ -172,12 +243,15 @@ To restore: close the app, rename study.db to study-damaged.db, copy the newest 
   handle('runCode', (code: string, input: string, inputFile?: string) => runCode({ code, input, inputFile }))
   handle('runTests', (code: string, tests: { input: string; output: string }[], inputFile?: string) => runTests(code, tests, inputFile ?? ''))
   handle('saveUserCode', (cardId: number, code: string) => db.saveUserCode(cardId, code))
+  handle('getWhiteboard', (cardId: number) => db.getWhiteboard(cardId))
+  handle('saveWhiteboard', (cardId: number, data: string) => db.saveWhiteboard(cardId, data))
   handle('compilerStatus', () => compilerStatus())
   handle('revealPart', (cardId: number, label: string) => { const c = db.revealPart(cardId, label); notifyChange(); return c })
   handle('listChat', (cardId: number) => db.listChat(cardId))
-  handle('sendChat', (cardId: number, text: string) => {
+  handle('sendChat', (cardId: number, text: string, board?: Uint8Array) => {
+    if (svc.tutorBusy(cardId)) throw new Error('The tutor is still answering. Send this when the reply has finished.')
     // Fire and forget: the reply streams over 'chat-stream' and lands in the DB.
-    svc.sendChat(cardId, text).catch(() => {})
+    svc.sendChat(cardId, text, board).catch(() => {})
   })
   // misc
   handle('getStats', () => db.getStats())
@@ -191,9 +265,91 @@ To restore: close the app, rename study.db to study-damaged.db, copy the newest 
     db.setSetting(key, value)
     applyAiSettings()
     if (key === 'gpp') setCompilerPath(value)
+    if (key === 'glass' && win) applyGlass(win, value !== 'off')
+    if (key === 'captureHotkey') capture.registerHotkey(value || capture.DEFAULT_HOTKEY)
   })
+  handle('platform', () => ({ os: process.platform, glass: glassOn() && process.platform === 'win32' }))
+
+  // ---- Phase 1: mistake journal, hint ladder, quick capture
+  handle('mistakes:list', (f?: { pattern?: string; subjectId?: number | null }) => mistakes.listMistakes(f ?? {}))
+  handle('mistakes:patterns', () => mistakes.patternCounts())
+  handle('mistakes:digests', () => mistakes.listDigests())
+  handle('mistakes:buildDigest', async () => { const d = await mistakes.buildDigest(); notifyChange(); return d })
+  handle('mistakes:tagUntagged', async () => { const n = await mistakes.tagUntagged(); notifyChange(); return n })
+  handle('nextHint', (cardId: number, part?: string | null) => svc.nextHint(cardId, part ?? null))
+  handle('capture:image', () => capture.captureImage())
+  handle('capture:done', (rect: Parameters<typeof capture.captureDone>[0]) => capture.captureDone(rect))
+  handle('capture:status', () => capture.captureStatus())
+  handle('capture:start', () => capture.startCapture())
+
+  // ---- Phase 2: spaced review, similar exercises, exam planner, Obsidian export
+  handle('review:queue', () => review.queue())
+  handle('review:grade', (id: number, g: 1 | 3 | 4 | 5) => { const q = review.grade(id, g); notifyChange(); return q })
+  handle('review:dueCount', () => review.dueCount())
+  handle('review:addCard', (cardId: number) => { const ok = review.addCard(cardId, 'manual'); notifyChange(); return ok })
+  handle('review:makeAi', async (cardId: number) => { const n = await review.makeAiFlashcards(cardId); notifyChange(); return n })
+  handle('review:forCard', (cardId: number) => review.cardFlashcards(cardId))
+  handle('review:suspend', (id: number) => { review.suspend(id); notifyChange() })
+  handle('review:delete', (id: number) => { review.deleteFlashcard(id); notifyChange() })
+  handle('generateSimilar', async (cardId: number, extra?: string) => { const c = await generate.generateSimilar(cardId, extra ?? ''); notifyChange(); return c })
+  handle('mastery:topics', () => topicMastery())
+  handle('exams:list', () => planner.listExams())
+  handle('exams:save', (e: Parameters<typeof planner.saveExam>[0]) => { planner.saveExam(e); notifyChange() })
+  handle('exams:delete', (id: number) => { planner.deleteExam(id); notifyChange() })
+  handle('plan:latest', () => planner.latestPlan())
+  handle('plan:make', async (note?: string) => { const p = await planner.makePlan(note ?? ''); notifyChange(); return p })
+  handle('pickFolder', async (title?: string) => {
+    const r = await dialog.showOpenDialog(win!, { title: title ?? 'Choose a folder', properties: ['openDirectory', 'createDirectory'] })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  handle('obsidian:export', () => obsidian.exportVault())
+
+  // ---- Phase 3: mock tests, formula sheets, phone inbox, batch import, lecture audio
+  handle('mock:topics', () => mock.topicsBySubject())
+  handle('mock:start', async (cfg: Parameters<typeof mock.startMock>[0]) => { const m = await mock.startMock(cfg); notifyChange(); return m })
+  handle('mock:get', (id: number) => mock.getMock(id))
+  handle('mock:running', () => mock.runningMock())
+  handle('mock:list', () => mock.listMocks())
+  handle('mock:save', (id: number, i: number, answer: string) => mock.saveAnswer(id, i, answer))
+  handle('mock:submit', (id: number) => mock.submitMock(id, notifyChange))
+  handle('mock:delete', (id: number) => { mock.deleteMock(id); notifyChange() })
+  handle('formulas:get', (subjectId: number) => formulas.getSheet(subjectId))
+  handle('formulas:save', (subjectId: number, content: string) => formulas.saveSheet(subjectId, content))
+  handle('formulas:update', async (subjectId: number) => { const s = await formulas.updateSheet(subjectId); notifyChange(); return s })
+  handle('saveText', async (defaultName: string, content: string) => {
+    const r = await dialog.showSaveDialog(win!, { defaultPath: defaultName, filters: [{ name: 'Markdown', extensions: ['md'] }] })
+    if (r.canceled || !r.filePath) return null
+    writeFileSync(r.filePath, content, 'utf8')
+    return r.filePath
+  })
+  // The renderer switches to its print layout first (body.printing); this prints the window to a PDF.
+  handle('printPdf', async (defaultName: string) => {
+    const pdf = await win!.webContents.printToPDF({ printBackground: true, pageSize: 'A4', margins: { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 } })
+    const r = await dialog.showSaveDialog(win!, { defaultPath: defaultName, filters: [{ name: 'PDF', extensions: ['pdf'] }] })
+    if (r.canceled || !r.filePath) return null
+    writeFileSync(r.filePath, pdf)
+    return r.filePath
+  })
+  handle('inbox:status', () => inbox.inboxStatus())
+  handle('inbox:set', (folder: string) => inbox.setInboxFolder(folder))
+  handle('inbox:importSkipped', () => inbox.importSkipped())
+  handle('batch:import', (folder: string) => inbox.importFolder(folder))
+  handle('batch:list', () => inbox.listBatches())
+  handle('lecture:add', (name: string, transcript: string) => svc.addLecture(name, transcript))
+  handle('isDirectory', (p: string) => { try { return statSync(p).isDirectory() } catch { return false } })
 
   createWindow()
+  capture.initCapture({
+    makeWindow,
+    showMain,
+    addCapture: (png, name) => svc.addFile({ sessionId: null, bytes: png, name }),
+    onAdded: (sessionId) => { notifyChange(); broadcast('capture-added', sessionId) },
+    quit: () => { quitting = true; app.quit() }
+  }, db.getSettings().captureHotkey ?? capture.DEFAULT_HOTKEY)
+  // Weekly mistake grouping: last week's, once, a little after start and then every 6 hours.
+  const weekly = (): void => { mistakes.ensureLastWeekDigest().then(notifyChange).catch(() => {}) }
+  setTimeout(weekly, 90_000)
+  setInterval(weekly, 6 * 3600_000)
   // Learn auth + skill names in the background (no model call).
   probeAi(dataDir(), false).then(() => broadcast('data-changed'))
 

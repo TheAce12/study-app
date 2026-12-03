@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CompilerStatus, RunResult, TestCase, TestResult } from '@shared/types'
 import { CodeEditor, type CodeEditorHandle } from './CodeEditor'
+import { Icon } from './Icon'
 
 interface Props {
   code: string
@@ -79,7 +80,7 @@ export function CodeWorkspace({ code, onCode, tests, inputFile, starter, onCheck
     <div className="ide">
       <div className="ide-toolbar">
         <button className="btn small run-btn" onClick={run} disabled={!!busy} title="Compile and run (Ctrl+Enter)">
-          {busy === 'run' ? <span className="spinner" /> : '▶'} Run
+          {busy === 'run' ? <span className="spinner" /> : <Icon name="play" size={13} />} Run
         </button>
         {!!tests?.length && (
           <button className="btn small" onClick={runAllTests} disabled={!!busy} title="Run the statement's examples and compare the output">

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { DayMinutes, DoneDocument, Stats, SubjectTime } from '@shared/types'
 import { useLive, fmtMinutes } from '@/lib/hooks'
+import { MasteryMap } from '@/components/MasteryMap'
 
 const EMPTY: Stats = { byWeek: [], byMonth: [], days: [], currentStreak: 0, longestStreak: 0, totalMinutes: 0, weakTopics: [] }
 
@@ -36,17 +37,19 @@ export function StatsPage() {
         <Heatmap days={stats.days} />
       </section>
 
+      <MasteryMap />
+
       <DoneTests />
 
       <section className="panel">
-        <div className="panel-title">Weak topics <span className="muted small">(cards revealed without a correct attempt, plus wrong attempts)</span></div>
+        <div className="panel-title">Weak topics <span className="muted small">(cards revealed without a correct attempt, wrong attempts, and hints used; a hint counts half)</span></div>
         {stats.weakTopics.length === 0 ? <div className="muted">Nothing yet. Topics show up here once you reveal answers without solving them or submit wrong attempts.</div> : (
           <table className="table">
-            <thead><tr><th>Topic</th><th>Subject</th><th>Exercises</th><th>Revealed, not solved</th><th>Wrong attempts</th><th>Score</th></tr></thead>
+            <thead><tr><th>Topic</th><th>Subject</th><th>Exercises</th><th>Revealed, not solved</th><th>Wrong attempts</th><th>Hints</th><th>Score</th></tr></thead>
             <tbody>
               {stats.weakTopics.map((w) => (
                 <tr key={`${w.subject}|${w.topic}`}>
-                  <td>{w.topic}</td><td>{w.subject ?? '-'}</td><td>{w.cards}</td><td>{w.revealed_without_correct}</td><td>{w.wrong_attempts}</td>
+                  <td>{w.topic}</td><td>{w.subject ?? '-'}</td><td>{w.cards}</td><td>{w.revealed_without_correct}</td><td>{w.wrong_attempts}</td><td>{w.hints_used}</td>
                   <td><div className="bar"><div style={{ width: `${Math.min(100, (w.score / stats.weakTopics[0].score) * 100)}%` }} /></div></td>
                 </tr>
               ))}
@@ -126,12 +129,12 @@ function SubjectChart({ rows, mode }: { rows: SubjectTime[]; mode: 'week' | 'mon
     <div style={{ width: '100%', height: 300 }}>
       <ResponsiveContainer>
         <BarChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#2a2f3a" vertical={false} />
-          <XAxis dataKey="period" stroke="#8a93a6" fontSize={12} />
-          <YAxis stroke="#8a93a6" fontSize={12} tickFormatter={(v: number) => (v >= 60 ? `${+(v / 60).toFixed(1)}h` : `${v}m`)} />
-          <Tooltip formatter={(v) => fmtMinutes(Number(v))} contentStyle={{ background: '#1a1e27', border: '1px solid #2a2f3a', borderRadius: 8 }} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
+          <CartesianGrid stroke="rgba(255,255,255,0.07)" vertical={false} />
+          <XAxis dataKey="period" stroke="rgba(235,235,245,0.42)" fontSize={12} tickLine={false} axisLine={{ stroke: 'rgba(255,255,255,0.12)' }} />
+          <YAxis stroke="rgba(235,235,245,0.42)" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(v: number) => (v >= 60 ? `${+(v / 60).toFixed(1)}h` : `${v}m`)} />
+          <Tooltip formatter={(v) => fmtMinutes(Number(v))} contentStyle={{ background: 'rgba(44,44,50,0.92)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, boxShadow: '0 12px 32px rgba(0,0,0,0.4)', backdropFilter: 'blur(20px)' }} labelStyle={{ color: 'rgba(235,235,245,0.64)' }} cursor={{ fill: 'rgba(255,255,255,0.05)', radius: 6 }} />
           <Legend />
-          {subjects.map(([name, color]) => <Bar key={name} dataKey={name} stackId="a" fill={color} />)}
+          {subjects.map(([name, color], i) => <Bar key={name} dataKey={name} stackId="a" fill={color} maxBarSize={56} radius={i === subjects.length - 1 ? [7, 7, 0, 0] : 0} />)}
         </BarChart>
       </ResponsiveContainer>
     </div>
@@ -161,7 +164,8 @@ function Heatmap({ days }: { days: DayMinutes[] }) {
     }
   }
   const level = (m: number): number => (m <= 0 ? 0 : m < 30 ? 1 : m < 60 ? 2 : m < 120 ? 3 : 4)
-  const colors = ['#1d222c', '#1f4a36', '#25714d', '#2fa36b', '#4fd890']
+  // Apple green ramp, from an empty day to two hours or more.
+  const colors = ['rgba(255,255,255,0.07)', '#11452A', '#17713F', '#22A353', '#30D158']
   const width = 53 * (cell + gap)
   return (
     <div className="heatmap">

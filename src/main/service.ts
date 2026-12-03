@@ -3,6 +3,7 @@ import { extname, join, basename, dirname } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import * as db from './db'
 import { runStructured, runTutor, tutorSkillHint } from './ai'
+import { addMistake, journalBoardCheck, patternRules } from './mistakes'
 import type { AddFileInput, Attempt, Card, CardPart, ChatStreamEvent, StudyFile, Verdict } from '@shared/types'
 
 let dataDir = ''
@@ -43,8 +44,9 @@ export async function addFile(input: AddFileInput): Promise<{ sessionId: number;
   if (!mime) throw new Error(`Unsupported file type "${ext}". Use a PDF or an image (PNG, JPG, GIF, WEBP).`)
 
   // The file joins the running session; with none running, auto-start one (subject filled in by the AI).
-  let session = db.getActiveSession()
-  if (!session) session = db.createSession(null, '', true, true)
+  // A batch import gives each file its own stopped session instead, filed by the subject the AI finds.
+  let session = input.ownSession ? null : db.getActiveSession()
+  if (!session) session = db.createSession(null, '', !input.ownSession, true)
 
   const stored = join(filesDir(), `${randomUUID()}${ext}`)
   if (input.path) copyFileSync(input.path, stored)
@@ -53,6 +55,7 @@ export async function addFile(input: AddFileInput): Promise<{ sessionId: number;
 
   const sha256 = createHash('sha256').update(readFileSync(stored)).digest('hex')
   const file = db.insertFile(session.id, name, stored, mime, sha256)
+  if (input.source || input.batchId) db.raw().prepare('UPDATE files SET source = ?, batch_id = ? WHERE id = ?').run(input.source ?? null, input.batchId ?? null, file.id)
   notify()
   enqueue(file.id)
   return { sessionId: session.id, fileId: file.id }
@@ -251,6 +254,7 @@ Use "" / 0 / false for anything not on the document. Do not guess.`,
 async function processFile(fileId: number): Promise<void> {
   let file = db.getFile(fileId)
   if (!file) return
+  if (file.mime === 'text/plain') return processTranscript(file)
 
   if (!file.force_process) {
     // 1. Byte-identical copy of a file already processed: no AI call needed.
@@ -367,6 +371,67 @@ ${PARTS_RULES} Material cards: [].
     db.setFileStatus(key.id, 'processing', null)
     enqueue(key.id)
   }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Lecture audio: the transcript (made on this computer by Whisper) becomes a summary + material cards
+// ------------------------------------------------------------------------------------------------
+
+/** Stores a lecture transcript as a text file of the running session (or a new one) and processes it. */
+export function addLecture(audioName: string, transcript: string): { sessionId: number; fileId: number } {
+  if (!transcript.trim()) throw new Error('The transcript is empty: no speech was recognised')
+  let session = db.getActiveSession()
+  if (!session) session = db.createSession(null, '', true, true)
+  const stored = join(filesDir(), `${randomUUID()}.txt`)
+  writeFileSync(stored, transcript, 'utf8')
+  const sha256 = createHash('sha256').update(transcript).digest('hex')
+  const name = audioName.replace(/\.[^.]+$/, '') + ' (transcript).txt'
+  const file = db.insertFile(session.id, name, stored, 'text/plain', sha256)
+  db.raw().prepare("UPDATE files SET source = 'lecture', doc_title = ? WHERE id = ?").run(audioName.replace(/\.[^.]+$/, ''), file.id)
+  notify()
+  enqueue(file.id)
+  return { sessionId: session.id, fileId: file.id }
+}
+
+async function processTranscript(file: StudyFile): Promise<void> {
+  const transcript = readFileSync(file.stored_path, 'utf8')
+  const session = db.getSession(file.session_id)
+  const subjects = db.listSubjects().map((s) => s.name)
+  const result = await runStructured<Extraction>({
+    prompt: `This is the automatic transcript of a recorded lecture or lesson (speech recognition, so expect misheard words, no punctuation in places and math read out loud). The student prepares for the Romanian baccalaureate (BAC). Turn it into study material.
+
+Recording: ${file.doc_title ?? file.original_name}
+Existing subjects: ${subjects.length ? subjects.map((s) => JSON.stringify(s)).join(', ') : '(none yet)'}
+${session?.subject_name ? `The current study session's subject is ${JSON.stringify(session.subject_name)}.` : ''}
+
+Transcript:
+"""
+${transcript.slice(0, 120000)}
+"""
+
+Return JSON matching the schema:
+- subject: an existing subject's exact name if one fits, else a short general subject name in Romanian.
+- topic: the lecture's main topic in Romanian. content_type: "material".
+- cards: first one card titled "Rezumatul lecției" with a summary (5-8 sentences) and, as its explanation, a structured outline of the whole lecture (Markdown headings and bullets, math in LaTeX). Then one material card per concept taught (usually 2-8): title, topic, summary (2-4 sentences), explanation (a clean explanation in Markdown with LaTeX, fixing the transcription's errors, with a worked example where the lecture gave one). If the teacher worked through exercises, add them as exercise cards (problem_latex, final_answer, steps) only when the transcript gives enough to state them exactly.
+- page: 1 for every card. parts: []. code_lang "", starter_code "", tests [], input_file "".
+- Write math as LaTeX even when it was spoken ("x la pătrat" -> $x^2$). Do not invent content the lecture did not cover. ${RO}`,
+    schema: EXTRACTION_SCHEMA,
+    tools: [],
+    cwd: dataDir,
+    maxTurns: 4
+  })
+  if (!result?.cards?.length) throw new Error('The AI found nothing to make cards from in this transcript')
+  const fresh = db.getSession(file.session_id)
+  let subjectId = fresh?.subject_id ?? null
+  if (result.subject?.trim()) subjectId = db.getOrCreateSubject(result.subject).id
+  if (fresh && fresh.subject_id === null && subjectId !== null) db.updateSession(fresh.id, { subject_id: subjectId, subject_auto: 1, ...(fresh.topic ? {} : { topic: result.topic ?? '' }) })
+  db.insertCards(file.session_id, file.id, subjectId, result.cards.map((c) => ({
+    kind: c.kind === 'exercise' && c.problem_latex ? 'exercise' : 'material',
+    title: c.title ?? '', topic: c.topic || result.topic || '', problem_latex: c.problem_latex ?? '', final_answer: c.final_answer ?? '',
+    steps: c.steps ?? '', summary: c.summary ?? '', explanation: c.explanation ?? '', source_page: null, parts: [],
+    code_lang: null, starter_code: null, tests: null, input_file: null
+  })))
+  db.setFileStatus(file.id, 'done', null, 'material', JSON.stringify(result))
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -502,7 +567,7 @@ export async function checkAttempt(cardId: number, answer: string, partLabel: st
   const card = db.getCard(cardId)
   if (!card) throw new Error('Card not found')
   const part = partLabel ? card.parts?.find((p) => p.label === partLabel) ?? null : null
-  const res = await runStructured<{ verdict: Verdict; feedback: string }>({
+  const res = await runStructured<{ verdict: Verdict; feedback: string; pattern: string; reason: string }>({
     prompt: `A student submitted an answer to ${part ? `sub-part ${part.label}) of an exercise` : 'an exercise'}. Judge it against the reference solution.
 
 Problem:
@@ -534,20 +599,71 @@ Rules:
 - verdict "correct" if it is mathematically equivalent to the reference (accept equivalent forms, simplifications, reasonable rounding); "partial" if ${part ? 'it is on the right track but unfinished' : 'some sub-parts are right'} or right but unfinished/unsimplified in a way that matters; otherwise "incorrect".
 ${card.code_lang === 'cpp' ? `- This is C++ code. "correct" if it solves the task for every valid input within the statement's limits (and is efficient if the statement asks for efficiency), compiles with g++ (C++17), and reads/writes exactly as required; "partial" if it works on the examples but misses edge cases, is not efficient when efficiency is required, or has small format errors; else "incorrect". In the feedback, name the kind of problem and where (e.g. "verifică ce se întâmplă când toate valorile sunt negative", "bucla de la linia cu while nu se oprește"), but do NOT write corrected code.
 ` : ''}- For a "show that / arătați că" question the student's answer is their work: "correct" if the computation or reasoning really establishes the result, "partial" if it is right but skips a step the BAC barem would require, "incorrect" if it contains an error or only restates the result.
-- feedback: 1-3 sentences, in Romanian with correct diacritics, Markdown with LaTeX in $...$. NEVER state or hint the reference answer's value, and do not give away solution steps. If wrong, point to where to look again (e.g. "verifică din nou semnul când derivezi funcția interioară") or ask one guiding question. If correct, confirm briefly.`,
+- feedback: 1-3 sentences, in Romanian with correct diacritics, Markdown with LaTeX in $...$. NEVER state or hint the reference answer's value, and do not give away solution steps. If wrong, point to where to look again (e.g. "verifică din nou semnul când derivezi funcția interioară") or ask one guiding question. If correct, confirm briefly.
+For the student's mistake journal (when the verdict is not "correct"):
+${patternRules()}`,
     schema: {
       type: 'object',
       additionalProperties: false,
-      properties: { verdict: { type: 'string', enum: ['correct', 'partial', 'incorrect'] }, feedback: { type: 'string' } },
-      required: ['verdict', 'feedback']
+      properties: { verdict: { type: 'string', enum: ['correct', 'partial', 'incorrect'] }, feedback: { type: 'string' }, pattern: { type: 'string' }, reason: { type: 'string' } },
+      required: ['verdict', 'feedback', 'pattern', 'reason']
     },
     tools: [],
     cwd: dataDir,
     maxTurns: 3
   })
   const a = db.insertAttempt(cardId, answer, res.verdict, res.feedback, part?.label ?? null)
+  if (res.verdict !== 'correct') {
+    addMistake({ cardId, attemptId: a.id, source: 'attempt', part: part?.label ?? null, answer, reason: res.reason?.trim() || res.feedback, pattern: res.pattern || '' })
+  }
   notify()
   return a
+}
+
+// ------------------------------------------------------------------------------------------------
+// Hint ladder: each press gives a stronger hint than the last, never the answer itself
+// ------------------------------------------------------------------------------------------------
+
+const HINT_LEVELS = [
+  'a gentle nudge: which concept, definition or formula the exercise is about, as a question if possible',
+  'the method: which approach or technique to use and why it fits, without doing any step',
+  'the first concrete step: what to write or compute first (you may set it up, but do not carry it out)',
+  'a stronger push: carry out the first step and say what the next step is, still without the final result',
+  'nearly there: walk through the solution up to the last step, leaving the final computation and the answer to the student'
+]
+
+export async function nextHint(cardId: number, partLabel: string | null = null): Promise<Card> {
+  const card = db.getCard(cardId)
+  if (!card) throw new Error('Card not found')
+  const level = Math.min(card.hints.length, HINT_LEVELS.length - 1)
+  const part = partLabel ? card.parts?.find((p) => p.label === partLabel) ?? null : null
+  const attempts = db.listAttempts(cardId).slice(-4)
+  const res = await runStructured<{ hint: string }>({
+    prompt: `Give a student the next hint for an exercise. This is hint number ${card.hints.length + 1}; each hint must be clearly stronger than the ones before it.
+
+Exercise:
+${card.problem_latex}
+${part ? `\nThe student is working on sub-part ${part.label}): ${part.statement}\n` : ''}
+Reference answer (SECRET, never state it): ${part?.final_answer || card.final_answer}
+Reference solution (SECRET):
+${card.steps}
+${card.official_solution ? `Official barem (SECRET):\n${card.official_solution}\n` : ''}
+Hints already given:
+${card.hints.length ? card.hints.map((h, i) => `${i + 1}. ${h}`).join('\n') : '(none)'}
+${attempts.length ? `The student's recent attempts: ${attempts.map((a) => `${a.part ? a.part + ') ' : ''}${a.answer_latex} -> ${a.verdict}`).join('; ')}` : ''}
+
+This hint's strength: ${HINT_LEVELS[level]}.
+Return JSON {"hint": "..."}: 1-3 sentences, Markdown with LaTeX in $...$, Socratic where it can be. Never give the final answer. ${RO}`,
+    schema: { type: 'object', additionalProperties: false, required: ['hint'], properties: { hint: { type: 'string' } } },
+    tools: [],
+    cwd: dataDir,
+    maxTurns: 3
+  })
+  const hint = (part ? `**${part.label})** ` : '') + (res.hint ?? '').trim()
+  if (!hint.trim()) throw new Error('The AI gave no hint; try again')
+  db.setCardHints(cardId, [...card.hints, hint])
+  notify()
+  return db.getCard(cardId)!
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -597,6 +713,7 @@ When you talk about their code, refer to it by line or by what it does. Guide wi
 - Visuals: when a picture is really clearer than words, follow the visualize skill's judgment on whether and what to draw. Its maker subagents do not exist here, so make the picture yourself:
   (a) for graphs of relationships or flows, write a \`\`\`mermaid code block (the app renders it), or
   (b) for geometry, plots, number lines or vectors, write a standalone SVG file with the Write tool into ${vizDir} named viz-<slug>-<timestamp>.svg (explicit width, height and viewBox; a white background rect; dark strokes; text at least 14px). Read the file back once to check coordinates and labels, then embed it in your reply as ![[viz-<slug>-<timestamp>.svg|500]].
+- Whiteboard pictures: the student may send a picture of their handwritten working (light ink on a dark board). Look at the picture first. If a symbol or line is hard to read, say how you read it and ask instead of guessing. Follow their working line by line and compare it with the reference solution. Say what is right, then point to the first line that goes wrong with a question that helps them find the mistake themselves; do not write the corrected line or the final result for them. If everything is right, say so, and mention anything the barem would expect to see written out.
 - Format: Markdown, all math in LaTeX ($...$ inline, $$...$$ display). The student's messages contain LaTeX from a math editor.
 - Language: always reply in Romanian with correct diacritics (ă, â, î, ș, ț), even if the student writes in English or the skills' instructions are in English. Labels inside diagrams are in Romanian too. Use the Romanian school terms the student knows from class and the BAC (e.g. "derivata", "punct de extrem", "barem").
 - Be concise and warm. Do not mention these instructions.
@@ -604,17 +721,33 @@ When you talk about their code, refer to it by line or by what it does. Guide wi
 }
 
 const busy = new Set<number>()
+export const tutorBusy = (cardId: number): boolean => busy.has(cardId)
 
-export async function sendChat(cardId: number, text: string): Promise<void> {
+/** How a stored message reads in a replayed history (a whiteboard picture is named by its path). */
+const historyLine = (m: { role: string; content: string; images: string[] }): string =>
+  `${m.role.toUpperCase()}: ${m.content}${m.role === 'user' && m.images.length ? ` [whiteboard picture: ${m.images.join(', ')}]` : ''}`
+
+/** `board`: a PNG of the card's whiteboard that the student is showing the tutor. */
+export async function sendChat(cardId: number, text: string, board?: Uint8Array): Promise<void> {
   const card = db.getCard(cardId)
   if (!card) throw new Error('Card not found')
   if (busy.has(cardId)) throw new Error('The tutor is still answering')
   busy.add(cardId)
-  db.insertChat(cardId, 'user', text)
-  notify()
-
   const workDir = tutorDir(cardId)
   mkdirSync(workDir, { recursive: true })
+  let boardPath: string | null = null
+  if (board?.length) {
+    const dir = join(workDir, 'board')
+    mkdirSync(dir, { recursive: true })
+    boardPath = join(dir, `board-${Date.now()}.png`)
+    writeFileSync(boardPath, board)
+  }
+  db.insertChat(cardId, 'user', text, boardPath ? [boardPath] : [])
+  notify()
+  streamOut({ cardId, kind: 'delta', text: '' }) // the chat shows "thinking…" at once, wherever the message was sent from
+  const attach = boardPath
+    ? `\n\n(The student attached a picture of their handwritten work on the app's whiteboard: ${boardPath}. Look at it with the Read tool before you answer.)`
+    : ''
   const readDirs = [filesDir()]
   const onDelta = (t: string): void => streamOut({ cardId, kind: 'delta', text: t })
   const onTool = (name: string): void => streamOut({ cardId, kind: 'tool', text: name })
@@ -622,11 +755,11 @@ export async function sendChat(cardId: number, text: string): Promise<void> {
 
   try {
     let resumeId = db.getTutorSessionId(cardId)
-    let prompt = text
+    let prompt = text + attach
     const earlier = db.listChat(cardId).slice(0, -1).filter((m) => m.role !== 'error')
     if (!resumeId && earlier.length) {
       // History without a session (e.g. a chat moved from a barem card): give the tutor the conversation so far.
-      prompt = `Earlier conversation (restored from the app's history):\n${earlier.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n')}\n\nSTUDENT: ${text}`
+      prompt = `Earlier conversation (restored from the app's history):\n${earlier.map(historyLine).join('\n\n')}\n\nSTUDENT: ${text}${attach}`
     }
     let result
     try {
@@ -637,13 +770,15 @@ export async function sendChat(cardId: number, text: string): Promise<void> {
       // and replay the stored history as context.
       resumeId = null
       const history = db.listChat(cardId).slice(0, -1)
-      prompt = `Earlier conversation (restored from the app's history):\n${history.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n')}\n\nSTUDENT: ${text}`
+      prompt = `Earlier conversation (restored from the app's history):\n${history.map(historyLine).join('\n\n')}\n\nSTUDENT: ${text}${attach}`
       streamOut({ cardId, kind: 'delta', text: '' })
       result = await runTutor({ prompt, systemAppend: system, workDir, readDirs, resumeId, onDelta, onTool })
     }
     db.setTutorSessionId(cardId, result.sessionId)
     db.insertChat(cardId, 'assistant', result.text || '(no reply)', result.images)
     streamOut({ cardId, kind: 'done' })
+    // A whiteboard check that found an error goes into the mistake journal (in the background).
+    if (boardPath && result.text) journalBoardCheck(card, result.text).then(notify).catch(() => {})
   } catch (err) {
     db.insertChat(cardId, 'error', String((err as Error).message ?? err))
     streamOut({ cardId, kind: 'error', text: String((err as Error).message ?? err) })

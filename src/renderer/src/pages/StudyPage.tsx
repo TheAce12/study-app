@@ -3,10 +3,12 @@ import type { Card, Session } from '@shared/types'
 import { useLive, useNow, fmtDuration, parseDuration, elapsedOf } from '@/lib/hooks'
 import { MathTextInput } from '@/components/MathInput'
 import { CardTile } from '@/components/CardTile'
-import { CardDetail } from '@/components/CardDetail'
+import { openCard } from '@/lib/api'
+import { LectureAudio } from '@/components/LectureAudio'
 import { SubjectPicker } from '@/components/SubjectPicker'
 import { FileViewer } from '@/components/FileViewer'
 import type { StudyFile } from '@shared/types'
+import { Icon } from '@/components/Icon'
 
 interface Props {
   sessionId: number | null
@@ -19,8 +21,8 @@ export function StudyPage({ sessionId, setSessionId, onPick, onError }: Props) {
   const [session] = useLive(() => (sessionId ? window.api.getSession(sessionId) : Promise.resolve(null)), [sessionId], null)
   const [files] = useLive(() => (sessionId ? window.api.listFiles(sessionId) : Promise.resolve([])), [sessionId], [])
   const [cards] = useLive(() => (sessionId ? window.api.listCards(sessionId) : Promise.resolve([] as Card[])), [sessionId], [] as Card[])
-  const [openCard, setOpenCard] = useState<number | null>(null)
   const [viewing, setViewing] = useState<StudyFile | null>(null)
+  const [lecture, setLecture] = useState(false)
   const deleteCard = async (c: Card): Promise<void> => {
     const work = (c.attempt_count ?? 0) > 0 ? ` and its ${c.attempt_count} attempt${c.attempt_count === 1 ? '' : 's'}` : ''
     if (!confirm(`Delete "${c.title}"${work}, together with its tutor chat? This cannot be undone.`)) return
@@ -49,7 +51,9 @@ export function StudyPage({ sessionId, setSessionId, onPick, onError }: Props) {
           <div className="grow" />
           <span className="muted small">Drag & drop, paste a screenshot (Ctrl+V), or</span>
           <button className="btn small" onClick={onPick}>Add files…</button>
+          <button className="btn small" onClick={() => setLecture(true)} title="Transcribe a recorded lesson on this computer and turn it into cards">Lecture audio…</button>
         </div>
+        {lecture && <LectureAudio onClose={() => setLecture(false)} onError={onError} />}
         {files.length === 0 && <div className="dropzone" onClick={onPick}>Drop a PDF or image here, or paste a screenshot. The AI turns it into cards.</div>}
         {files.filter((f) => f.status === 'duplicate').map((f) => (
           <div key={f.id} className="dup-warning">
@@ -72,7 +76,7 @@ export function StudyPage({ sessionId, setSessionId, onPick, onError }: Props) {
         <div className="files">
           {files.filter((f) => f.status !== 'duplicate').map((f) => (
             <div key={f.id} className={`file ${f.status} clickable`} onClick={() => setViewing(f)} title="View in the app">
-              {f.mime.startsWith('image/') ? <img src={window.api.fileUrl(f.stored_path)} alt="" /> : <div className="pdf-icon">PDF</div>}
+              {f.mime.startsWith('image/') ? <img src={window.api.fileUrl(f.stored_path)} alt="" /> : <div className="pdf-icon"><Icon name="doc" size={20} /><span>PDF</span></div>}
               <div className="file-info">
                 <div className="file-name" title={f.doc_title ? `${f.doc_title}\n${f.original_name}` : f.original_name}>{f.doc_title ?? f.original_name}</div>
                 <div className="small muted">
@@ -98,10 +102,9 @@ export function StudyPage({ sessionId, setSessionId, onPick, onError }: Props) {
       <section>
         <div className="section-title">Cards {cards.length > 0 && <span className="muted">({cards.length})</span>} {processing > 0 && <span className="muted small"><span className="spinner" /> processing {processing} file{processing > 1 ? 's' : ''}…</span>}</div>
         <div className="cards">
-          {cards.map((c) => <CardTile key={c.id} card={c} onOpen={() => setOpenCard(c.id)} onDelete={() => deleteCard(c)} />)}
+          {cards.map((c) => <CardTile key={c.id} card={c} onOpen={() => openCard(c.id)} onDelete={() => deleteCard(c)} />)}
         </div>
       </section>
-      {openCard && <CardDetail cardId={openCard} onClose={() => setOpenCard(null)} onError={onError} />}
       {viewing && <FileViewer file={viewing} onClose={() => setViewing(null)} />}
     </div>
   )
@@ -126,7 +129,7 @@ function NewSession({ onCreated, onPick, onError }: { onCreated: (id: number) =>
         <label>Subject<SubjectPicker value={subjectId} onChange={setSubjectId} allowNone /></label>
         <label>Topic<input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. Integration by parts" /></label>
         <div className="row gap">
-          <button className="btn primary big" onClick={() => start(true)}>▶ Start session</button>
+          <button className="btn primary big" onClick={() => start(true)}><Icon name="play" size={16} /> Start session</button>
           <button className="btn" onClick={() => start(false)}>Create without timer</button>
         </div>
         <div className="dropzone" onClick={onPick}>
@@ -182,11 +185,11 @@ function SessionHeader({ session, onNew, onError }: { session: Session; onNew: (
           </button>
         )}
         {running ? (
-          <button className="btn stop" onClick={() => window.api.stopSession(session.id)}>■ Stop</button>
+          <button className="btn stop" onClick={() => window.api.stopSession(session.id)}><Icon name="stop" size={14} /> Stop</button>
         ) : (
-          <button className="btn primary" onClick={() => window.api.startSession(session.id)}>▶ {session.duration_sec ? 'Resume' : 'Start'}</button>
+          <button className="btn primary" onClick={() => window.api.startSession(session.id)}><Icon name="play" size={14} /> {session.duration_sec ? 'Resume' : 'Start'}</button>
         )}
-        <button className="btn ghost" onClick={onNew} title="Start another session">+ New</button>
+        <button className="btn ghost" onClick={onNew} title="Start another session"><Icon name="plus" size={16} /> New</button>
       </div>
       <div className="small muted session-date">{new Date(session.started_at).toLocaleString()}</div>
     </div>
