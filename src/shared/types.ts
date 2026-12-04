@@ -288,10 +288,16 @@ export interface AddFileInput {
   bytes?: Uint8Array
   name?: string
   /** Where it came from (NULL = added by hand). */
-  source?: 'capture' | 'inbox' | 'batch' | 'lecture'
+  source?: 'capture' | 'inbox' | 'batch' | 'lecture' | 'library'
   batchId?: number
   /** Give the file its own (not running) session instead of joining the running one (batch import). */
   ownSession?: boolean
+  /** Put the file in this session (the library puts a paper's barem next to the paper). */
+  intoSession?: number
+  /** Study it even if the same test was done before (the user already confirmed). */
+  force?: boolean
+  /** Known identity (the library knows which paper it downloaded): skips the AI identification. */
+  identity?: { title: string; key: string; answerKey: boolean }
 }
 
 export interface MockQuestion {
@@ -435,4 +441,44 @@ export interface Api {
   call<T = unknown>(channel: string, ...args: unknown[]): Promise<T>
   /** Subscribe to a main-process event; returns the unsubscribe function. */
   on<T = unknown>(channel: string, cb: (payload: T) => void): () => void
+}
+
+/** An example input set from a pseudocode exercise, e.g. {label: "a)", values: "12 3"}. */
+export interface TraceInput { label: string; values: string }
+
+/** A card's pseudocode, cleaned up for the trace table. */
+export interface CardTrace {
+  card_id: number
+  code: string
+  inputs: TraceInput[]
+  /** 1 = the student corrected the code by hand. */
+  edited: number
+  updated_at: string
+}
+
+/** A past BAC paper in the library (catalog read from pro-matematica.ro and subiectebac.ro). */
+export interface LibraryPaper {
+  key: string
+  subject: 'matematica' | 'informatica'
+  year: number
+  session: 'sesiunea_iunie_iulie' | 'sesiunea_august' | 'sesiunea_speciala' | 'rezerva' | 'simulare' | 'model' | 'test_antrenament'
+  detail: string
+  profile: 'mate-info' | 'st-nat' | 'tehnologic' | 'pedagogic'
+  variant: string
+  title: string
+  subjectUrls: string[]
+  baremUrls: string[]
+  sites: string[]
+  /** new = never studied; else the state of its import (done also covers the same test added by hand). */
+  status: 'new' | 'processing' | 'done' | 'duplicate' | 'error'
+  session_id: number | null
+  done_at: string | null
+}
+export interface LibraryState {
+  papers: LibraryPaper[]
+  /** Sources ("site/subject") that could not be reached at the last update. */
+  down: string[]
+  updated_at: string | null
+  refreshing: boolean
+  progress: { done: number; total: number }
 }

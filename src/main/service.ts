@@ -45,7 +45,7 @@ export async function addFile(input: AddFileInput): Promise<{ sessionId: number;
 
   // The file joins the running session; with none running, auto-start one (subject filled in by the AI).
   // A batch import gives each file its own stopped session instead, filed by the subject the AI finds.
-  let session = input.ownSession ? null : db.getActiveSession()
+  let session = input.intoSession ? db.getSession(input.intoSession) : input.ownSession ? null : db.getActiveSession()
   if (!session) session = db.createSession(null, '', !input.ownSession, true)
 
   const stored = join(filesDir(), `${randomUUID()}${ext}`)
@@ -56,6 +56,11 @@ export async function addFile(input: AddFileInput): Promise<{ sessionId: number;
   const sha256 = createHash('sha256').update(readFileSync(stored)).digest('hex')
   const file = db.insertFile(session.id, name, stored, mime, sha256)
   if (input.source || input.batchId) db.raw().prepare('UPDATE files SET source = ?, batch_id = ? WHERE id = ?').run(input.source ?? null, input.batchId ?? null, file.id)
+  if (input.force) db.setForceProcess(file.id)
+  if (input.identity) {
+    db.setFileIdentity(file.id, input.identity.title, input.identity.key)
+    if (input.identity.answerKey) db.setFileRole(file.id, 'answer_key')
+  }
   notify()
   enqueue(file.id)
   return { sessionId: session.id, fileId: file.id }

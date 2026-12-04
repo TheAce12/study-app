@@ -20,6 +20,15 @@ const PATHS: Record<string, ReactNode> = {
       <path d="m14 4-4 16" />
     </>
   ),
+  // flowchart: a step, a branch, two outcomes
+  algos: (
+    <>
+      <rect x="8.5" y="3" width="7" height="5" rx="1.5" />
+      <rect x="3" y="16" width="7" height="5" rx="1.5" />
+      <rect x="14" y="16" width="7" height="5" rx="1.5" />
+      <path d="M12 8v4M6.5 16v-4h11v4" />
+    </>
+  ),
   // clock.arrow.circlepath
   history: (
     <>
@@ -161,6 +170,24 @@ const PATHS: Record<string, ReactNode> = {
     <>
       <path d="M9 17.5h6M10 20.5h4" />
       <path d="M12 3.5a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2v.7h5.2v-.7c0-.8.4-1.5 1-2A6 6 0 0 0 12 3.5Z" />
+    </>
+  ),
+  // books.vertical (past papers library)
+  library: (
+    <>
+      <rect x="3.5" y="4" width="4.5" height="16" rx="1" />
+      <rect x="8" y="4" width="4.5" height="16" rx="1" />
+      <path d="m13.6 5.3 4.3-1.1a1 1 0 0 1 1.2.7l3 13.6a1 1 0 0 1-.7 1.2l-2.6.6a1 1 0 0 1-1.2-.7l-3-13.6" />
+      <path d="M3.5 8h4.5M8 8h4.5M3.5 16h4.5M8 16h4.5" />
+    </>
+  ),
+  // arrow.down.to.line
+  download: <path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" />,
+  // arrow.clockwise
+  refresh: (
+    <>
+      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />
+      <path d="M19.5 4v4h-4" />
     </>
   ),
   // xmark.circle (mistakes)

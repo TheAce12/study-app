@@ -9,6 +9,8 @@ import { ReviewPage } from './pages/ReviewPage'
 import { PlannerPage } from './pages/PlannerPage'
 import { MockPage } from './pages/MockPage'
 import { FormulasPage } from './pages/FormulasPage'
+import { AlgorithmsPage } from './pages/AlgorithmsPage'
+import { LibraryPage } from './pages/LibraryPage'
 import { api } from './lib/api'
 import { CardDetail } from './components/CardDetail'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -16,7 +18,7 @@ import { Icon } from './components/Icon'
 import appIcon from '../../../build/icon.png'
 import { useLive, useNow, fmtDuration, elapsedOf } from './lib/hooks'
 
-type Page = 'study' | 'review' | 'planner' | 'mock' | 'code' | 'history' | 'mistakes' | 'formulas' | 'stats' | 'settings'
+type Page = 'study' | 'review' | 'planner' | 'mock' | 'library' | 'code' | 'algos' | 'history' | 'mistakes' | 'formulas' | 'stats' | 'settings'
 
 export default function App() {
   const [page, setPage] = useState<Page>('study')
@@ -133,8 +135,8 @@ export default function App() {
   useEffect(() => window.api.on<number>('capture-added', (id) => { setSessionId(id); setPage('study') }), [])
 
   const nav: [Page, string, string][] = [
-    ['study', 'Study', 'study'], ['review', 'Review', 'review'], ['planner', 'Planner', 'planner'], ['mock', 'Mock test', 'mock'],
-    ['code', 'Code', 'code'], ['history', 'Sessions', 'history'], ['mistakes', 'Mistakes', 'mistakes'], ['formulas', 'Formulas', 'formulas'],
+    ['study', 'Study', 'study'], ['review', 'Review', 'review'], ['planner', 'Planner', 'planner'], ['mock', 'Mock test', 'mock'], ['library', 'Past papers', 'library'],
+    ['code', 'Code', 'code'], ['algos', 'Algorithms', 'algos'], ['history', 'Sessions', 'history'], ['mistakes', 'Mistakes', 'mistakes'], ['formulas', 'Formulas', 'formulas'],
     ['stats', 'Stats', 'stats'], ['settings', 'Settings', 'settings']
   ]
 
@@ -171,6 +173,8 @@ export default function App() {
           {page === 'history' && <HistoryPage open={(id) => { setSessionId(id); setPage('study') }} onError={showError} />}
           {page === 'stats' && <StatsPage />}
           {page === 'code' && <CodePage />}
+          {page === 'algos' && <AlgorithmsPage onError={showError} />}
+          {page === 'library' && <LibraryPage onError={showError} open={(id) => { setSessionId(id); setPage('study') }} />}
           {page === 'settings' && <SettingsPage />}
           {page === 'mistakes' && <MistakesPage onError={showError} />}
           {page === 'review' && <ReviewPage onError={showError} />}

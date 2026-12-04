@@ -60,3 +60,29 @@ Study.exe rebuilt with Phase 3 (2026-12-03 ~16:05; live DB migrates to v11 on fi
 
 The user said Phase 4 is not needed right now. Its code (focus mode, daily goal reminder, weekly reports, global search,
 backups) is in `parked-phase4/` (outside `src`, not compiled, not tested); see its README to bring it back.
+
+## Algorithms page (2026-12-05): ideas 5 and 10 from the feature list
+
+| Feature | Where | Tested |
+|---|---|---|
+| Pseudocode trace table | `shared/pseudo.ts` (parser + interpreter + `toCpp`), `main/trace.ts` (AI lifts the pseudocode out of a card once), DB v12 `card_traces`, `components/Tracer.tsx`, card tab **Trace**, `pages/AlgorithmsPage.tsx` | Yes, on Linux with a throwaway data folder: 14 programs (box and indented layouts, `pentru` with negative step, `repetă`, `execută…cât timp`, reals, `altfel dacă`) give the same output in the interpreter and in the generated C++ compiled with g++; Fill it in (wrong try counted, Show, Fill in the rest), Watch, C++ → Run tests passed in the app; a seeded BAC card: the AI turned the box layout into clean pseudocode with the same operations and found both inputs; a) 3561902 → 3690 and b) 2024 → 0, checked by hand |
+| Algorithm visualizer | `renderer/src/lib/algos.ts` (14 algorithms as frame lists), `components/AlgoViz.tsx` | Yes: every algorithm on its default input and on edge inputs (results checked: primes up to 30, 6 permutations, C(5,3) = 10, fib(5) in 15 calls); screenshots of bars, call tree, stack, sieve grid at 1360 px wide |
+
+Not tested: **Clean up with AI** on the page (uses the same extraction as the card), and anything on Windows.
+Study.exe was NOT rebuilt (developed on Linux); the live DB migrates to v12 on the first start of a new build.
+
+## Past papers library (2026-12-05): idea 3 from the feature list
+
+| Part | Where | Tested |
+|---|---|---|
+| Catalog parsing | `main/library-parse.ts` | Yes, on saved copies of every year page of both sites: 2664 links → 2610 entries (skipped: 21 Pascal, 29 Hungarian/German, 4 odd one-offs from 2012–2013), merged into 859 papers before the dead-link check; 359 found on both sites, merged once; only 2 papers without a barem |
+| Dead links | `library.ts` `checkLinks`, DB v13 `library_links` | Yes: HEAD check of all 1468 pro-matematica links found 485 dead (2019–2027 only; 0 in 2010–2018). Without them: 626 papers, and 2026 shows one variant per session, as in reality |
+| Fetch + store, page | `library.ts`, `pages/LibraryPage.tsx`, nav **Past papers**, DB v13 | Yes, live in the app with a throwaway data folder: first load read all 3 sources (859 papers); a later load with subiectebac unreachable kept going with pro-matematica and reported the 2 unread pages |
+| Study it (import) | `library.ts` `importPaper`, `AddFileInput.identity/intoSession/force` in `service.addFile` | Yes, live: 2026 Model Mate-Info → session filed under Matematică, 10 cards, all 10 with the barem's official solution; paper shows Done; importing it again marked both files duplicate (no AI call) and it stayed Done |
+
+| pbinfo fallback (user OK'd it) | `library-parse.ts` `pbinfoTwin`, `library-seed.json`, `checkLinks` (pbinfo: 1 at a time + 300 ms) | Yes, live with subiectebac unreachable: 67 Informatică papers (36 Mate-Info, 66 with barem; 2015–2019 missing); 2025 June var 1 Mate-Info studied from pbinfo: session under Informatică, 11 cards (4 C++), all 11 with the barem's solution |
+
+subiectebac.ro was refusing connections (from this machine and from another network) since I sent it ~1000 parallel HEAD requests while testing; the app itself never does that. Update restores its papers once it answers.
+Only pbinfo's PDF files are fetched (no article pages: their bot check is not worked around). `library-seed.json` would need regenerating only if subiectebac goes away for good and new years must be added.
+Not tested: **Again** (force), and anything on Windows.
+Study.exe was NOT rebuilt; the live DB migrates to v13 on the first start of a new build.

@@ -278,6 +278,39 @@ const MIGRATIONS: string[] = [
   );
   ALTER TABLE files ADD COLUMN batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL;
   ALTER TABLE files ADD COLUMN source TEXT;  -- NULL = added by hand; 'capture' | 'inbox' | 'batch' | 'lecture'
+  `,
+  // v12: the pseudocode of an Informatică exercise, cleaned up for the trace table, with the statement's example inputs.
+  `
+  CREATE TABLE card_traces (
+    card_id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+    code TEXT NOT NULL,
+    inputs TEXT NOT NULL DEFAULT '[]',       -- JSON [{label, values}]
+    edited INTEGER NOT NULL DEFAULT 0,       -- 1 = the student corrected the code by hand
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  `,
+  // v13: past-papers library: the catalog read from the sites that host BAC papers, and what was taken from it.
+  `
+  CREATE TABLE library_papers (
+    key TEXT PRIMARY KEY,                    -- bac|year|session|subject|profile|variant
+    subject TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    data TEXT NOT NULL                       -- JSON Paper (title, session, profile, variant, PDF links…)
+  );
+  CREATE TABLE library_imports (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL,
+    session_id INTEGER REFERENCES sessions(id) ON DELETE CASCADE,
+    file_id INTEGER REFERENCES files(id) ON DELETE CASCADE,
+    barem_file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE INDEX library_imports_key ON library_imports(key);
+  CREATE TABLE library_links (               -- pro-matematica lists links to papers it does not have (404): checked once
+    url TEXT PRIMARY KEY,
+    ok INTEGER NOT NULL,
+    checked_at TEXT NOT NULL
+  );
   `
 ]
 

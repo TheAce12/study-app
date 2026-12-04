@@ -1,5 +1,5 @@
 // Typed wrappers over the generic IPC bridge (window.api.call) for the feature modules.
-import type { Card, Exam, Flashcard, FormulaSheet, ImportBatch, InboxStatus, Mistake, MistakeDigest, MockTest, ReviewQueue, StudyPlan, TopicMastery } from '@shared/types'
+import type { Card, CardTrace, LibraryState, Exam, Flashcard, FormulaSheet, ImportBatch, InboxStatus, Mistake, MistakeDigest, MockTest, ReviewQueue, StudyPlan, TopicMastery, TraceInput } from '@shared/types'
 
 const c = <T>(channel: string, ...args: unknown[]): Promise<T> => window.api.call<T>(channel, ...args)
 
@@ -63,6 +63,16 @@ export const api = {
     list: () => c<ImportBatch[]>('batch:list')
   },
   lecture: (name: string, transcript: string) => c<{ sessionId: number; fileId: number }>('lecture:add', name, transcript),
+  trace: {
+    card: (cardId: number, redo = false) => c<CardTrace>('trace:card', cardId, redo),
+    save: (cardId: number, code: string) => c<void>('trace:save', cardId, code),
+    cleanUp: (text: string) => c<{ code: string; inputs: TraceInput[] }>('trace:cleanUp', text)
+  },
+  library: {
+    state: () => c<LibraryState>('library:state'),
+    refresh: () => c<{ pages: number; failed: number; papers: number }>('library:refresh'),
+    import: (key: string, force = false) => c<{ sessionId: number }>('library:import', key, force)
+  },
   capture: {
     image: () => c<string | null>('capture:image'),
     done: (rect: { x: number; y: number; width: number; height: number } | null) => c<void>('capture:done', rect),

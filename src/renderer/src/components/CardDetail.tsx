@@ -7,6 +7,8 @@ import { FileView } from './FileViewer'
 import { CodeWorkspace } from './CodeWorkspace'
 import { Whiteboard, boardFullscreenJustExited } from './Whiteboard'
 import { Icon } from './Icon'
+import { CardTracer } from './Tracer'
+import { looksLikePseudocode } from '@shared/pseudo'
 import { api, openCard } from '@/lib/api'
 
 interface Props {
@@ -19,7 +21,7 @@ export function CardDetail({ cardId, onClose, onError }: Props) {
   const [card] = useLive(() => window.api.getCard(cardId), [cardId], null as Card | null)
   const [files] = useLive(() => (card ? window.api.listFiles(card.session_id) : Promise.resolve([])), [card?.session_id], [])
   // Left side of the sheet: the card itself, its source PDF, or the handwriting whiteboard.
-  const [view, setView] = useState<'card' | 'source' | 'board'>('card')
+  const [view, setView] = useState<'card' | 'source' | 'board' | 'trace'>('card')
   const source = card?.file_id ? files.find((f) => f.id === card.file_id) : undefined
 
   useEffect(() => {
@@ -35,6 +37,8 @@ export function CardDetail({ cardId, onClose, onError }: Props) {
 
   if (!card) return null
   const isEx = card.kind === 'exercise'
+  // Informatică exercises with pseudocode get a trace table.
+  const traceable = isEx && !card.code_lang && looksLikePseudocode(card.problem_latex)
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -49,13 +53,14 @@ export function CardDetail({ cardId, onClose, onError }: Props) {
             {source && (
               <button className={view === 'source' ? 'on' : ''} onClick={() => setView('source')}>Source file{card.source_page && source.mime === 'application/pdf' ? ` · p. ${card.source_page}` : ''}</button>
             )}
+            {traceable && <button className={view === 'trace' ? 'on' : ''} onClick={() => setView('trace')}>Trace</button>}
             <button className={view === 'board' ? 'on' : ''} onClick={() => setView('board')}>Whiteboard</button>
           </div>
           <button className="btn icon-btn" onClick={onClose} title="Close (Esc)"><Icon name="close" size={16} /></button>
         </div>
         <div className="modal-body">
           <div className={`detail-left ${(view === 'source' && source) || view === 'board' ? 'with-source' : ''}`}>
-            {view === 'board' ? <Whiteboard key={card.id} cardId={card.id} /> : view === 'source' && source ? <FileView file={source} page={card.source_page} compact /> : isEx ? <ExerciseSide card={card} onError={onError} /> : (
+            {view === 'trace' ? <CardTracer card={card} onError={onError} /> : view === 'board' ? <Whiteboard key={card.id} cardId={card.id} /> : view === 'source' && source ? <FileView file={source} page={card.source_page} compact /> : isEx ? <ExerciseSide card={card} onError={onError} /> : (
               <>
                 <section><div className="panel-title">Summary</div><Rich text={card.summary} /></section>
                 <section><div className="panel-title">Explanation</div><Rich text={card.explanation} /></section>

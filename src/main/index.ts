@@ -17,6 +17,8 @@ import { topicMastery } from './mastery'
 import * as mock from './mock'
 import * as formulas from './formulas'
 import * as inbox from './inbox'
+import * as trace from './trace'
+import * as library from './library'
 
 // Files the renderer may display (uploads, tutor diagrams) are served from the app data folder only.
 protocol.registerSchemesAsPrivileged([{ scheme: 'study-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }])
@@ -336,6 +338,17 @@ To restore: close the app, rename study.db to study-damaged.db, copy the newest 
   handle('batch:import', (folder: string) => inbox.importFolder(folder))
   handle('batch:list', () => inbox.listBatches())
   handle('lecture:add', (name: string, transcript: string) => svc.addLecture(name, transcript))
+  // ---- Algorithms: pseudocode trace table
+  handle('trace:card', (cardId: number, redo?: boolean) => trace.cardTrace(cardId, !!redo))
+  handle('trace:save', (cardId: number, code: string) => trace.saveCardTrace(cardId, code))
+  handle('trace:cleanUp', (text: string) => trace.cleanUp(text))
+  handle('library:state', () => library.libraryState())
+  handle('library:refresh', async () => {
+    const r = await library.refreshCatalog((p) => broadcast('library-progress', p))
+    notifyChange()
+    return r
+  })
+  handle('library:import', async (key: string, force?: boolean) => { const r = await library.importPaper(key, !!force); notifyChange(); return r })
   handle('isDirectory', (p: string) => { try { return statSync(p).isDirectory() } catch { return false } })
 
   createWindow()

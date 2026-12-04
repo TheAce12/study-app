@@ -17,6 +17,9 @@ A personal desktop study tracker with a Socratic AI tutor. It runs on your own P
 - **Math:** KaTeX rendering. MathLive input with a virtual keyboard (fractions, radicals, powers, Greek…) in the attempt box. In notes and the tutor chat, use **∑ Math** or **Ctrl+M** to insert inline math into the text.
 - **Language:** the app's interface is in English. Everything the AI writes (cards, worked steps, answer feedback, tutor replies, subject and topic names) is in Romanian. Problem statements keep their original Romanian wording.
 - **Already-done tests:** each file's title is detected (e.g. "Examenul de bacalaureat național 2024 – Proba E. c) Matematică M_mate-info – Simulare – Varianta 3") and shown instead of the file name. If you add a test you already did in an earlier session, the app stops before solving it and warns you. You can then open the earlier session, study it again, or remove the file. See "Duplicate detection" below.
+- **Trace table (BAC pseudocode):** the **Algorithms** page, and a **Trace** tab on any exercise whose statement contains pseudocode. The pseudocode runs in a built-in interpreter (`src/shared/pseudo.ts`). It accepts the exam's box-drawing layout (┌ │ └■) or plain indentation, with or without diacritics: `citește`, `scrie`, `←`, `dacă/altfel` (also `altfel dacă`), `cât timp`, `pentru i←a,b[,pas]`, `repetă…până când`, `execută…cât timp`, `↔`, `[x]`, `%`, `≠ ≤ ≥`, `și/sau/not`, `|x|`, `√`. **Fill it in** gives one row per step: type each new value (or what gets printed) and press Enter; the app checks it exactly. Reads and blank prints are filled in for you, and so are the true/false tests unless you tick *Ask me the tests too*. Wrong tries and **Show** are counted in the summary. **Watch** steps through the run with the line highlighted. **C++** translates the algorithm to a C++ program in the code editor, with a test that checks it prints what the pseudocode prints. On a card the AI only lifts the pseudocode out of the statement once (and lists the statement's inputs as buttons); this is cached in `card_traces` (schema v12), and **Edit** fixes it by hand. The page has six BAC-style examples and **Clean up with AI** for pseudocode pasted from a PDF with its layout broken.
+- **Algorithm visualizer:** Algorithms → **Visualize**. Step-by-step animations, on your own input, of the syllabus algorithms: bubble, selection, insertion and merge sort, binary search, merging two sorted arrays, a digit frequency array, the sieve of Eratosthenes, recursive factorial / Fibonacci / Euclid (call tree with return values), and backtracking permutations / arrangements / combinations (stack + solutions). Each step highlights the C++ line that runs and says why. ← → step, Space plays, four speeds. (`src/renderer/src/lib/algos.ts`, `components/AlgoViz.tsx`.) It runs the built-in algorithms; it does not animate arbitrary code you write.
+- **Past papers:** the **Past papers** page lists every BAC paper since 2010 for Matematică (all four profiles) and Informatică (Mate-Info and Științe ale naturii, C++ only). Filter by year, session (June–July, reserve, August, special, simulation, model, training tests) and *Not done yet*. **Study it** downloads the paper and its barem into a new session filed under the subject. The cards are made as usual and the barem's solutions attach to them. A paper is **Done** once it was studied, whether from the library or added by hand earlier with the same detected identity. **Again** studies it from scratch in a new session. The catalog is read from pro-matematica.ro (Matematică) and subiectebac.ro (Matematică and Informatică) with **Update** (about a minute), and stored in the database. See "Past papers library" below for how duplicates are avoided.
 - **Stats:** time per subject by week or month, a 12-month heatmap, current and longest streak, a "Practice tests done" list, and weak topics. A weak topic is one with cards revealed without a correct attempt, or with wrong attempts. The **Sessions** page has a searchable history.
 
 ## Setup
@@ -51,6 +54,14 @@ This builds `dist\win-unpacked\Study.exe` (electron-builder, `win.target: dir`; 
 - `claude.exe` and the SQLite native module are unpacked next to `app.asar` (`asarUnpack`), because Windows can't start an exe stored inside an archive. `src/main/ai.ts` points the SDK at the unpacked binary.
 - The exe and `npm run dev` share the same data folder, so it doesn't matter which one you open.
 - The icon's source is `build/icon.svg`, rendered to `build/icon.png`.
+
+### Linux
+
+```bash
+npm run dist:linux
+```
+
+This builds `dist/linux-unpacked/study` (`linux.target: dir`). The Desktop launcher `~/Desktop/Study.desktop` points at it, so a rebuild updates what the launcher opens; quit the app first. The Linux Claude binary (`claude-agent-sdk-linux-x64`) is unpacked next to `app.asar` like the Windows one. The data folder is `~/.config/study-app`, the same one `npm run dev` uses.
 
 ## Where data lives
 
@@ -106,6 +117,16 @@ Screenshots of the same test pasted in the *same* session count as parts of one 
 
 Limits: detection relies on the title printed on the document. Two different tests with the same header and no variant number (rare) would look identical, and a photo cropped so the header is missing can't be matched.
 
+## Past papers library
+
+`src/main/library-parse.ts` (pure parsing, no Electron) and `src/main/library.ts` (fetching, storage, import).
+
+- **Sources.** pro-matematica.ro year pages (`/bacalaureat/2025.php`; bold session headings above the links) and subiectebac.ro year pages (`/mate/mate_2025.html`, `/info/info_2025.html`; every PDF is listed in the page's JSON-LD). Pages are read one at a time with a short pause.
+- **pbinfo.ro fallback (Informatică).** pbinfo's article pages show a browser check to automated clients, so the app never reads them. Its PDFs, though, are plain files at `pbinfo.ro/resurse/9dc152/examene/<year>/<official file name>`, and about half of subiectebac's Informatică files are there under the same name. Each subiectebac Informatică link gets a pbinfo twin as a second download link. Twins are checked one at a time with a pause, and only working ones are kept. When subiectebac can't be reached, its Informatică list comes from `src/main/library-seed.json` (every subiectebac Informatică link, saved 2026-12-05), and the papers pbinfo has are listed from there (67 of 133; 2015–2019 are not on pbinfo under the official names).
+- **Identity.** Each PDF's identity comes from its file name (with the heading or link text as a fallback): `bac|year|session|subject|profile|variant`, in the same form as the AI's document key, so the two can be compared. Session codes: `S1` June–July, `S2` August, `S1R`/`S2R` reserve (the session it belonged to is a 7th key part), `SS` special, `SM…Simulare_XI/XII`, `SM…Model`, 2020's `Test_NN` training tests. Pascal versions and the Hungarian/German translations (`_LMA`, `_LGE`) are skipped.
+- **No duplicates.** Papers from both sites (or listed twice on one page) merge by identity into one entry. Each entry keeps every link as a fallback. The import passes the known identity to the normal pipeline: the AI identification is skipped, the barem gets the same key and attaches, and the usual checks (same bytes, or same test in an earlier session) stop a repeat.
+- **Dead links.** About a third of pro-matematica's links (all from 2019 on, e.g. 2026 sessions it never uploaded) answer 404. Each pro-matematica link is checked once with a HEAD request, three at a time, and dead papers are dropped. A working link is remembered in `library_links`, and a missing one is checked again after 14 days. subiectebac's links are not checked: they all worked, and that site cuts off a client that sends many requests at once.
+
 ## Data model (ready for later features)
 
 The tables are in `src/main/db.ts` and versioned with `PRAGMA user_version`. Some columns and tables are already in place for planned features:
@@ -119,6 +140,8 @@ The tables are in `src/main/db.ts` and versioned with `PRAGMA user_version`. Som
 - `cards.parts` (JSON list of sub-parts; `[]` = none, NULL = not split yet) and `attempts.part` (schema v4).
 - `files.role` (`answer_key` for a barem), `cards.official_solution` and `cards.official_file_id` (schema v5).
 - `cards.code_lang`, `starter_code`, `tests` (JSON), `input_file`, `user_code` for programming exercises (schema v6).
+- `card_traces`: a card's pseudocode cleaned up for the trace table, its example inputs, and whether it was corrected by hand (schema v12).
+- `library_papers` (the past-papers catalog, one JSON row per paper), `library_imports` (which session/files a paper was studied in) and `library_links` (checked pro-matematica links) (schema v13).
 
 For testing without touching your real data, start the app with `STUDY_DATA_DIR` pointing at a copy of the data folder.
 
@@ -127,7 +150,7 @@ For testing without touching your real data, start the app with `STUDY_DATA_DIR`
 ```
 src/main/       Electron main: db.ts (SQLite), ai.ts (SDK + CLI engines), service.ts (file→cards, checking, tutor), index.ts (IPC, protocol)
 src/preload/    the window.api bridge
-src/shared/     types shared by both sides
+src/shared/     types shared by both sides; pseudo.ts (BAC pseudocode parser, interpreter, C++ translation)
 src/renderer/   React UI: pages/ (Study, Sessions, Stats, Settings), components/ (cards, card detail + tutor, MathLive inputs, Markdown/KaTeX/mermaid renderer)
 ```
 
